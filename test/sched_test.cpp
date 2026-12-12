@@ -82,7 +82,7 @@ public:
             return false;
         }
         if (!mm::Pmm::initialize_in(
-                sched_test_pmm, std::move(map), mm::Pmm::Window{
+                sched_test_pmm, std::move(map), mm::Pmm::DirectMap{
                 .pa = mm::pa_t{
                     physical->raw()},
                 .va = mm::va_t{

@@ -28,7 +28,7 @@ auto KSpace::map(KMap& map, Pages pages, Cpus& cpus, CpuId local) noexcept -> st
         return std::unexpected(PtErr::NoMemory);
     const auto va = VPage::from_base(va_t{end - pages.byte_size()});
     if (!va) return std::unexpected(PtErr::BadAddr);
-    auto count = root_.count();
+    auto count = root_.make_table_counter();
     for (usize n = 0; n < pages.page_count(); ++n)
         if (!count.include(*va->checked_add(n))) return std::unexpected(PtErr::BadAddr);
     auto fee = count.pages() ? resource::acquire(quota_, {.memory = count.pages() * page_size})
@@ -106,7 +106,7 @@ auto KSpace::acquire_stack() noexcept -> std::expected<usize, PtErr> {
         page = *made;
     }
 
-    auto count = root_.count();
+    auto count = root_.make_table_counter();
     const auto first = *VPage::from_base(va_t{base});
     for (usize i = 0; i < Stack::StackPages; ++i) libk_assert(count.include(*first.checked_add(i)));
     auto fee = count.pages() ? resource::acquire(quota_, {.memory = count.pages() * page_size})

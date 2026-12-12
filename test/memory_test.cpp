@@ -76,7 +76,7 @@ public:
             return false;
         }
         if (!mm::Pmm::initialize_in(
-                memory_test_pmm, std::move(map), mm::Pmm::Window{
+                memory_test_pmm, std::move(map), mm::Pmm::DirectMap{
                 .pa = *physical,
                 .va = mm::va_t{
                     reinterpret_cast<usize>(memory_test_ram)},

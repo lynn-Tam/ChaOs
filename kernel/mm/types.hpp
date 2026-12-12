@@ -84,6 +84,8 @@ template <Space space, size_t unit = 1> class Addr {
     {
         return a.is_aligned(unit) ? std::optional<Addr>{Addr{a.raw() / unit}} : std::nullopt;
     }
+
+    /*页框号转化成地址*/
     constexpr auto base() const noexcept -> Addr<space>
         requires(unit != 1)
     {

@@ -86,8 +86,13 @@ auto Cpu::prepare(mm::KSpace& vm, time::Clock& clock, mm::Stack* boot_stack) noe
     dispatcher_storage.emplace(*this, this->idle(), clock);
     const auto top = boot_stack ? boot_stack->top() : init_stack->top();
     libk_assert(top && !(top & 15U));
-    start = {.hart = hw.raw, .root = vm.cpu_root(), .stack = top,
-             .arg = this, .entry = secondary};
+
+    start = {.hart = hw.raw, 
+            .root = vm.cpu_root(), 
+            .stack = top,
+            .arg = this, 
+            .entry = secondary};
+            
     // No fallible operation may follow transfer of the currently executing stack.
     if (boot_stack) init_stack.emplace(std::move(*boot_stack));
     return true;

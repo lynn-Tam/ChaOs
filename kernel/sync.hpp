@@ -100,7 +100,8 @@ public:
     ~Set() { release(); }
     void release() noexcept {
         for (auto i = locks_.rbegin(); i != locks_.rend(); ++i) (*i)->unlock();
-        locks_ = {}; irq_.restore();
+        locks_ = {}; 
+        irq_.restore();
     }
 };
 

@@ -120,7 +120,7 @@ public:
             return false;
         }
         if (!mm::Pmm::initialize_in(
-                cap_test_pmm, std::move(map), mm::Pmm::Window{
+                cap_test_pmm, std::move(map), mm::Pmm::DirectMap{
                 .pa = *physical,
                 .va = mm::va_t{
                     reinterpret_cast<usize>(cap_test_ram)},

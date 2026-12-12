@@ -34,7 +34,7 @@ struct Boot {
 };
 
 enum class BootErr : u8 {
-    InvalidModule, InvalidBundle, Ownership, OutOfMemory,
+    InvalidModule, InvalidBundle, OutOfMemory,
     InvalidState, MappingFailed, CapabilityFailed, SchedulingFailed,
 };
 auto boot_root(Boot&, Cpu&, const BootInfo&, mm::BootPages&&, mm::BootPages&&) noexcept

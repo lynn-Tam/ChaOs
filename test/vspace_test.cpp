@@ -77,7 +77,7 @@ public:
                 mm::Pages{*test_end, image.limit()->raw() - test_end->raw()}, mm::Region::Kind::Kernel}))
             return false;
         auto initialized = mm::Pmm::initialize_in(
-                vspace_test_pmm, std::move(map), mm::Pmm::Window{
+                vspace_test_pmm, std::move(map), mm::Pmm::DirectMap{
                 .pa = mm::pa_t{0},
                 .va = mm::va_t{mm::DirectBegin},
                 .size = mm::DirectSize,

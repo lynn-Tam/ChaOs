@@ -1,0 +1,4 @@
+littlefs v2.9.3, commit d01280e64934a09ba16cac60cf9d3a37e228bb66.
+Upstream: https://github.com/littlefs-project/littlefs
+Files lfs.c, lfs.h, lfs_util.c, lfs_util.h and LICENSE.md are unmodified.
+The myos adapter and filesystem policy live in servers/store.

@@ -25,7 +25,7 @@
 !/test/**
 
 !/third_party/
-/third_party/*
+!/third_party/*
 !/third_party/ftxui/
 !/third_party/ftxui/**
 !/third_party/libstdcxx/

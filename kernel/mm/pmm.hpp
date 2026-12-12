@@ -36,7 +36,7 @@ enum class PmmInitError : uint8_t {
     NoRam,
     MetadataOverflow,
     NoMetadataStorage,
-    OutsideWindow,
+    OutsideDirectMap,
 };
 
 // Convert firmware RAM banks and overlapping reservations into one inventory.
@@ -49,11 +49,6 @@ enum class AllocError : uint8_t {
 
 enum class QueryError : uint8_t {
     NotManaged,
-};
-
-enum class BootErr : uint8_t {
-    WrongOwner,
-    InvalidReservation,
 };
 
 struct PmmStats {
@@ -92,9 +87,9 @@ class OwnedPage {
     auto disarm() noexcept -> void;
 
     struct Data {
-        Pmm* owner{};
+        Pmm* owner{}; // 这页由哪个 PMM 分配，释放时应找谁
         Page page{};
-        u32 gen{};
+        u32 gen{}; // 世代计数，用于标记当前这一次独立所有权
         static auto empty() noexcept -> Data { return {}; }
         static bool is_empty(const Data& d) noexcept { return !d.owner; }
     };
@@ -104,8 +99,7 @@ class OwnedPage {
     libk::unique_handle<Data, Drop, Data> h_{};
 };
 
-// Exclusive claim on a boot region. PMM owns the range and its state;
-// the handle owns only the issued claim and returns it on destruction.
+// 指向其中一条启动保留记录的、可移动的独占处理凭据。不拥有资源所有权
 class BootPages {
   public:
     BootPages(BootPages&&) noexcept = default;
@@ -140,16 +134,15 @@ class Pmm {
     using AllocateResult = std::expected<OwnedPage, AllocError>;
     using GroupAllocateResult = std::expected<Page, AllocError>;
     using QueryResult = std::expected<PageState, QueryError>;
-    using ReclaimResult = std::expected<size_t, BootErr>;
-    using AdoptResult = std::expected<PageGroup, BootErr>;
 
-    struct Window { pa_t pa{}; va_t va{}; usize size{}; };
+    // 描述直接映射的地址对应范围，不负责建立页表映射。
+    struct DirectMap { pa_t pa{}; va_t va{}; usize size{}; };
     [[nodiscard]] static auto initialize_in(libk::manual_lifetime<Pmm>& storage, RegionList&& memory_map,
-                                            Window layout) noexcept -> InitializationResult;
+                                            DirectMap direct_map) noexcept -> InitializationResult;
 
-    explicit Pmm([[maybe_unused]] ConstructionKey key, RegionList&& memory, Window layout) noexcept
+    explicit Pmm([[maybe_unused]] ConstructionKey key, RegionList&& memory, DirectMap direct_map) noexcept
         : memory_(std::move(memory)),
-          window_(layout) {}
+          direct_map_(direct_map) {}
 
     Pmm(const Pmm&) = delete;
     auto operator=(const Pmm&) -> Pmm& = delete;
@@ -159,7 +152,8 @@ class Pmm {
 
     [[nodiscard]] auto allocate_page() noexcept -> AllocateResult;
     using Notify = libk::delegate<void() noexcept>;
-    // Notification only queues bounded work, never allocates or enters PMM.
+    // 通知回调只负责投递后续任务，投递操作的工作量必须有界。
+    // 不得分配内存，也不得再次调用 PMM 接口。
     void watch(Notify) noexcept;
     auto configure(usize low, usize high, usize floor) noexcept -> bool;
     auto pressured() const noexcept -> bool;
@@ -167,8 +161,9 @@ class Pmm {
     [[nodiscard]] auto group() noexcept -> PageGroup;
     [[nodiscard]] auto take_boot() noexcept -> std::optional<BootPages>;
     [[nodiscard]] auto take_boot(Pages range) noexcept -> std::optional<BootPages>;
-    [[nodiscard]] auto reclaim(BootPages&& reservation) noexcept -> ReclaimResult;
-    [[nodiscard]] auto adopt(BootPages&& reservation) noexcept -> AdoptResult;
+    // 消费当前 PMM 发出的有效 Boot 凭据；违反归属或保留状态约定时断言失败。
+    [[nodiscard]] auto reclaim(BootPages&& reservation) noexcept -> size_t;
+    [[nodiscard]] auto adopt(BootPages&& reservation) noexcept -> PageGroup;
 
     [[nodiscard]] auto contains(Page page) const noexcept -> bool;
     [[nodiscard]] auto state_of(Page page) const noexcept -> QueryResult;
@@ -186,6 +181,7 @@ class Pmm {
     }
     auto virt(pa_t pa, usize size) const noexcept -> std::optional<va_t>;
     auto phys(va_t va, usize size) const noexcept -> std::optional<pa_t>;
+    /*已知 n个对象所在的物理首地址，算出直接映射下，它的虚拟首地址 - 带范围检查保护，确保访问的n个对象不会超出映射窗口*/
     template<class T> auto ptr(pa_t pa, usize count = 1) const noexcept -> std::optional<T*> {
         const auto size = libk::checked_multiply(sizeof(T), count);
         const auto va = size ? virt(pa, *size) : std::nullopt;
@@ -207,17 +203,19 @@ class Pmm {
     friend class BootPages;
 
     static constexpr usize Nil = ~usize{};
+    /* Reserved: 系统预留， Free: 空闲态， Single: 单页独占分配态， Group: 页组分配态*/
     enum class State : u8 { Reserved, Free, Single, Group };
 
     struct Desc {
-        // One publication word proves ownership without taking the allocator lock.
-        // Group ids never repeat; callers serialize the group lifetime itself.
-        std::atomic<usize> tag;
-        u32 gen{};
+      // 将页面状态和归属编号编码在同一个原子字段中，无需获取分配器锁即可判断页面归属。
+// 同一 PMM 内的页组编号不复用；调用者须避免同一页组的操作、移动及销毁发生并发冲突
+        std::atomic<usize> tag; // group状态下，编码组id+页状态，页处于reserved态的时候，编码保留id+页状态
+        u32 gen{}; // 同 OwnedPage 的 gen, 用于标记当前这一次独立所有权,仅在独立所有权更新时才会更新世代计数
         usize next{Nil}, prev{Nil};
         static constexpr auto label(State state, usize owner) noexcept -> usize {
             return ((owner + 1) << 2) | static_cast<usize>(state);
         }
+        /*owner 指代 管理这个描述符(页框)的页组id， 默认Nil指没有被页组管理*/
         Desc(State state, u32 gen = 0, usize next = Nil, usize owner = Nil) noexcept
             : tag(label(state, owner)), gen(gen), next(next) {}
         Desc(const Desc& other) noexcept : tag(other.tag.load(std::memory_order_relaxed)), gen(other.gen), next(other.next), prev(other.prev) {}
@@ -240,16 +238,33 @@ class Pmm {
     static_assert(sizeof(Desc) == 32);
 
     struct Arena {
-        Pages range{};
-        Pages descriptor_storage{};
-        usize free_head{Nil};
-        size_t free_count{};
+        Pages range{}; // 连续的RAM页框范围
+        Pages descriptor_storage{}; // 存放这组页框管理记录的物理页范围
+        usize free_head{Nil}; // 这组空闲页链的入口
+        size_t free_count{}; // 空闲页数
     };
 
+    // 一条 Boot 保留记录，目前处于怎样的处理阶段。
+    /*
+    Available
+    │
+    │ take_boot()，发出凭据
+    ▼
+  Issued
+    │
+    ├── 凭据析构 / reset() → Available
+    │                       页面继续 Reserved
+    │
+    ├── reclaim() 成功 ──→ Consumed
+    │                       页面变为 Free
+    │
+    └── adopt() 成功 ────→ Consumed
+                            页面变为 Group
+    */
     enum class ReservationState : uint8_t {
-        Available,
-        Issued,
-        Consumed,
+        Available, // 保留记录尚未被领取，可以发出处理凭据。 
+        Issued, // 凭据已经发出，正在由一个 BootPages 持有。
+        Consumed, // 这条 Boot 保留记录已经完成交接，不能再次领取。
     };
 
     struct ReservationRecord {
@@ -289,20 +304,24 @@ class Pmm {
 
     mutable sync::Spin lock_{};
     RegionList memory_{};
-    Window window_{};
+    DirectMap direct_map_{};
     libk::inplace_vector<Arena, max_regions> arenas_{};
     libk::inplace_vector<ReservationRecord, max_regions> reservations_{};
-    size_t outstanding_pages_{};
-    size_t outstanding_group_pages_{};
-    size_t outstanding_groups_{};
-    size_t next_group_id_{};
+    size_t outstanding_pages_{}; // 全局已分配页面计数，用于统计当前所有"已经分配出去、尚未释放回空闲池"的物理页面总数
+    size_t outstanding_group_pages_{}; // 当前归所有页组持有的页面总数
+    size_t outstanding_groups_{}; // 页组计数
+    size_t next_group_id_{}; // 下一次要发出的页组编号
     size_t issued_reservations_{};
+    // 水位: low_: 压力报告线， high: 压力恢复线， floor_: 水位最低保留线
+    // high_ > low_ > floor_ , 低于floor_ 则不能分配内存了
     usize free_{}, low_{}, high_{}, floor_{};
     bool pressure_{};
     Notify observer_;
 };
 
-// The caller serializes this owner; Pmm serializes descriptor mutations.
+// PMM 允许多个线程使用同一个分配器，但 PageGroup 并没有承诺自身的所有操作都支持并发调用。
+// 调用者必须安排好同一个组的访问顺序和存活时间。
+// 调用者需要保证同一个页组不会被冲突地并发操作。
 class PageGroup {
   public:
     PageGroup() noexcept = default;
@@ -332,9 +351,7 @@ class PageGroup {
     // Prepared page-table reserves can consume a batch without maintaining a
     // second list of physical page identities.
     [[nodiscard]] auto take() noexcept -> std::optional<OwnedPage>;
-    // Regroups an individually owned frame without freeing or reallocating it.
-    // Retirement batches use this to keep an unbounded set of detached table
-    // pages behind one RAII owner.
+    /*将一个所有权单页OwnedPage管理的页框转交给页组,成功返回true*/
     [[nodiscard]] auto attach(OwnedPage&& page) noexcept -> bool;
     auto reset() noexcept -> void;
 
@@ -344,10 +361,10 @@ class PageGroup {
 
     auto disarm() noexcept -> void;
 
-    libk::observer_ptr<Pmm> owner_{};
-    usize head_{Pmm::Nil};
-    size_t page_count_{};
-    usize id_{Pmm::Nil};
+    libk::observer_ptr<Pmm> owner_{}; // 所属的PMM内存管理器实例
+    usize head_{Pmm::Nil}; // 组内双向链表入口(页框号)
+    size_t page_count_{}; // 组内页总数
+    usize id_{Pmm::Nil}; // 组id
 };
 
 static_assert(sizeof(PageGroup) == 32);

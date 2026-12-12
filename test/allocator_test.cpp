@@ -52,7 +52,7 @@ class PmmFixture : private libk::noncopyable_nonmovable {
     [[nodiscard]] auto initialize(mm::RegionList&& memory_map) noexcept
         -> mm::Pmm::InitializationResult {
         return mm::Pmm::initialize_in(
-            storage_, std::move(memory_map), mm::Pmm::Window{
+            storage_, std::move(memory_map), mm::Pmm::DirectMap{
                 .pa = mm::pa_t{
                     boot_layout.phys(mm::va_t{
                         reinterpret_cast<uintptr_t>(test_ram)})->raw()},
@@ -315,8 +315,8 @@ bool test_boot_reservation_requires_explicit_consumption(const TestContext&) noe
     }
     auto reclaimed = memory.reclaim(std::move(*reservation));
     const auto after = memory.state_of(reclaimed_page);
-    return reclaimed
-        && reclaimed.value() == 3
+    return reclaimed == 3
+        && !*reservation
         && after
         && after.value() == mm::PageState::Free
         && memory.free_page_count() == initial_free + 3
@@ -374,8 +374,8 @@ bool test_exact_boot_reservation_handoff(const TestContext&) noexcept {
     }
     const auto selected_reclaimed = memory.reclaim(std::move(*selected));
     const auto remaining_reclaimed = memory.reclaim(std::move(*remaining));
-    return selected_reclaimed && selected_reclaimed.value() == 3
-        && remaining_reclaimed && remaining_reclaimed.value() == 2
+    return selected_reclaimed == 3 && remaining_reclaimed == 2
+        && !*selected && !*remaining
         && memory.verify_invariants();
 }
 
@@ -397,16 +397,12 @@ bool test_boot_reservation_adopts_owned_pages(const TestContext&) noexcept {
     if (!reservation) {
         return false;
     }
-    auto adopted = memory.adopt(std::move(*reservation));
-    if (!adopted) {
-        return false;
-    }
-    auto pages = std::move(adopted).value();
+    auto pages = memory.adopt(std::move(*reservation));
     const auto state = memory.state_of(page_at(49));
     if (!state || state.value() != mm::PageState::Allocated
         || pages.page_count() != 3 || !pages.contains(page_at(48))
         || !pages.contains(page_at(50))
-        || memory.free_page_count() != initial_free
+        || *reservation || memory.free_page_count() != initial_free
         || memory.take_boot(page_range(48, 3))) {
         return false;
     }
@@ -415,7 +411,7 @@ bool test_boot_reservation_adopts_owned_pages(const TestContext&) noexcept {
         && memory.verify_invariants();
 }
 
-bool test_reservation_authority_is_bound_to_its_owner(const TestContext&) noexcept {
+bool test_boot_consumption_preserves_other_allocators(const TestContext&) noexcept {
     mm::RegionList first_map{};
     mm::RegionList second_map{};
     if (!append_region(first_map, 0, 48, mm::Region::Kind::Ram)
@@ -436,13 +432,16 @@ bool test_reservation_authority_is_bound_to_its_owner(const TestContext&) noexce
     }
     auto& first = first_fixture.memory();
     auto& second = second_fixture.memory();
+    const size_t first_free = first.free_page_count();
+    const size_t second_free = second.free_page_count();
     auto reservation = first.take_boot();
     if (!reservation) {
         return false;
     }
-    const auto reclaimed = second.reclaim(std::move(*reservation));
-    return !reclaimed
-        && reclaimed.error() == mm::BootErr::WrongOwner
+    const auto reclaimed = first.reclaim(std::move(*reservation));
+    return reclaimed == 2 && !*reservation
+        && first.free_page_count() == first_free + 2
+        && second.free_page_count() == second_free
         && first.verify_invariants()
         && second.verify_invariants();
 }
@@ -796,8 +795,7 @@ bool test_direct_map_preserves_ram_independent_of_allocation_state(
     }
     const auto reclaimed = memory.reclaim(std::move(*reservation));
 
-    return reclaimed
-        && reclaimed.value() == reclaimable.page_count()
+    return reclaimed == reclaimable.page_count()
         && coverage()
         && memory.verify_invariants();
 }
@@ -816,7 +814,7 @@ bool test_tables_share_reserve_and_retire(const TestContext&) noexcept {
         auto first = mm::VPage::from_base(mm::va_t{mm::UserBegin});
         auto next = first->checked_add(1);
         auto distant = first->checked_add(512);
-        auto count = user->count();
+        auto count = user->make_table_counter();
         if (!count.include(*first) || !count.include(*next) || !count.include(*distant)
             || count.pages() != 3 || count.include(*first)) return false;
         auto reserve = pmm.group();
@@ -858,7 +856,7 @@ bool test_tables_share_reserve_and_retire(const TestContext&) noexcept {
         resource::Usage refund{};
         if (!retired.release(refund)) return false;
         auto high = mm::VPage::from_base(mm::va_t{mm::DirectBegin});
-        auto kernel_count = kernel->count();
+        auto kernel_count = kernel->make_table_counter();
         if (!kernel_count.include(*high) || !reserve.grow(kernel_count.pages())
             || !kernel->map(*high, payload->page(), arch::PtPerm::Rw, reserve)) return false;
         auto removed = kernel->unmap(*high);
@@ -952,13 +950,13 @@ bool test_initial_page_table_unrepresentable_range_rolls_back(
     libk_assert(base);
     const auto result = mm::Pmm::initialize_in(
         secondary_memory_storage, std::move(map),
-        mm::Pmm::Window{
+        mm::Pmm::DirectMap{
             .pa = *base,
             .va = mm::va_t{reinterpret_cast<uintptr_t>(test_ram)},
             .size = sizeof(test_ram),
         });
     secondary_memory_storage.reset();
-    return !result && result.error() == mm::PmmInitError::OutsideWindow;
+    return !result && result.error() == mm::PmmInitError::OutsideDirectMap;
 }
 
 bool test_empty_map_is_rejected(const TestContext&) noexcept {
@@ -1015,7 +1013,7 @@ bool test_metadata_capacity_failure_is_explicit(const TestContext&) noexcept {
     }
     PmmFixture fixture{primary_memory_storage, std::move(map)};
     return !fixture
-        && fixture.error() == mm::PmmInitError::OutsideWindow;
+        && fixture.error() == mm::PmmInitError::OutsideDirectMap;
 }
 
 bool test_node_key_survives_page_reuse(const TestContext&) noexcept {
@@ -1055,7 +1053,7 @@ void register_allocator_tests(TestRegistry& registry) noexcept {
     (void)registry.add("pmm", "dropped reservation authority can be taken again", test_dropped_reservation_can_be_taken_again);
     (void)registry.add("pmm", "exact boot reservation handoff preserves other reservations", test_exact_boot_reservation_handoff);
     (void)registry.add("pmm", "boot reservation adoption transfers frame ownership", test_boot_reservation_adopts_owned_pages);
-    (void)registry.add("pmm", "reservation authority is bound to one owner", test_reservation_authority_is_bound_to_its_owner);
+    (void)registry.add("pmm", "boot consumption preserves unrelated allocators", test_boot_consumption_preserves_other_allocators);
     (void)registry.add("pmm", "discontiguous RAM forms independent arenas", test_discontiguous_ram_forms_multiple_arenas);
     (void)registry.add("pmm", "foreign pages and MMIO stay unmanaged", test_foreign_page_and_mmio_are_not_managed);
     (void)registry.add("pmm", "exhaustion preserves ledger/index equivalence", test_exhaustion_preserves_ledger_index_equivalence);

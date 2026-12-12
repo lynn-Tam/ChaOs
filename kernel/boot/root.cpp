@@ -116,11 +116,7 @@ auto boot_root(Boot& boot, Cpu& runtime, const BootInfo& handoff,
     if (version != NATIVE_ABI_VERSION) return std::unexpected(BootErr::InvalidBundle);
     std::optional<object::pending<mm::Mem>> bundle_pending;
     {
-        auto adopted = pmm.adopt(std::move(reservation));
-        if (!adopted) {
-            return std::unexpected(BootErr::Ownership);
-        }
-        mm::PageGroup pages = std::move(adopted).value();
+        mm::PageGroup pages = pmm.adopt(std::move(reservation));
         const usize size = pages.page_count() * mm::page_size;
         const mm::Extent extent{
             .object = mm::ObjectRange{0, pages.page_count()},
@@ -342,11 +338,11 @@ auto boot_root(Boot& boot, Cpu& runtime, const BootInfo& handoff,
                      cap::PhysLimit{{mm::Page{0}, arch::Pte::PhysicalPages}}))
             return std::unexpected(BootErr::CapabilityFailed);
         auto pages = pmm.adopt(std::move(firmware));
-        if (!pages) return std::unexpected(BootErr::Ownership);
-        const mm::Extent extent{{0, pages->page_count()}, handoff.firmware.pages(),
+        const mm::Extent extent{{0, pages.page_count()}, handoff.firmware.pages(),
                                 mm::Perms::of(mm::Perm::Read)};
-        auto fw = boot.objects.get<mm::Mem>().create(pmm, pages->page_count() * mm::page_size,
-            mm::PhysCfg{{&extent, 1}, std::move(*pages)});
+        const usize size = pages.page_count() * mm::page_size;
+        auto fw = boot.objects.get<mm::Mem>().create(pmm, size,
+            mm::PhysCfg{{&extent, 1}, std::move(pages)});
         info_page.firmware_format = handoff.fw_format;
         info_page.firmware_offset = handoff.firmware.pa % mm::page_size;
         info_page.firmware_bytes = handoff.firmware.size;

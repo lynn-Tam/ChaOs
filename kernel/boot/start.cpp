@@ -95,7 +95,7 @@ static void start_worker(Boot& boot, Cpu& cpu) noexcept {
 
 [[noreturn]] static void continue_init(void* argument) noexcept {
     auto& state = *static_cast<BootStack*>(argument);
-    libk_assert(pmm_storage->reclaim(std::move(state.scratch)));
+    (void)pmm_storage->reclaim(std::move(state.scratch));
     auto& boot_info = *handoff_storage;
     auto& boot = boot_storage.emplace(*pmm_storage, *vm_storage, boot_info.timebase_frequency);
 #if TEST_ENABLED
@@ -155,7 +155,7 @@ static void start_worker(Boot& boot, Cpu& cpu) noexcept {
         libk_assert(started);
         initial = std::move(*started);
     } else {
-        libk_assert(boot.pmm.reclaim(std::move(state.firmware)));
+        (void)boot.pmm.reclaim(std::move(state.firmware));
     }
     handoff_storage.reset();
     runtime.install(runtime.hw.raw);
@@ -185,7 +185,7 @@ static void start_worker(Boot& boot, Cpu& cpu) noexcept {
     const auto initialized = mm::Pmm::initialize_in(
         pmm_storage,
         std::move(memory),
-        mm::Pmm::Window{
+        mm::Pmm::DirectMap{
             .pa = mm::pa_t{0},
             .va = mm::va_t{mm::DirectBegin},
             .size = mm::DirectSize,
@@ -206,7 +206,7 @@ static void start_worker(Boot& boot, Cpu& cpu) noexcept {
         libk_assert(module);
     }
     while (auto reservation = pmm.take_boot()) {
-        libk_assert(pmm.reclaim(std::move(*reservation)));
+        (void)pmm.reclaim(std::move(*reservation));
     }
 
     auto root = kernel_root(pmm);

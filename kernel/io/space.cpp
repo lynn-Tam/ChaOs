@@ -531,7 +531,7 @@ void Space::advance_edit(IoOp& op) noexcept {
             guard.emplace(lock_);
             (*pin)->next = map->pages; map->pages = *pin;
             if (++edit.position == map->count) {
-                edit.position = 0; edit.plan.emplace(root_->count()); edit.phase = E::Count;
+                edit.position = 0; edit.plan.emplace(root_->make_table_counter()); edit.phase = E::Count;
             }
             break;
         }

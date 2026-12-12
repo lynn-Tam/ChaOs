@@ -1057,7 +1057,7 @@ void VSpace::detach_view(Borrow& borrow) noexcept {
 
 auto VSpace::reserve_tables(MapPage* pages) noexcept -> std::expected<TableReserve, VSpaceError> {
     auto& editor = *root_;
-    auto plan = editor.count();
+    auto plan = editor.make_table_counter();
     for (MapPage* page = pages; page != nullptr; page = page->pending_next_) {
         const auto virtual_page = VPage::from_base(page->address_);
         if (!virtual_page || !plan.include(*virtual_page)) {
